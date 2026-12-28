@@ -1,0 +1,41 @@
+[project]
+name = "dryfire"
+version = "0.1.0"
+description = "Dry-fire laser trainer: on-screen targets, webcam shot detection, scoring and history. Unloaded firearm only, no ammunition in the room."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pygame-ce",
+    "opencv-python",
+    "numpy",
+    "pyobjc-framework-AVFoundation",
+    "pyobjc-framework-CoreMedia",
+    "pyobjc-framework-Quartz",
+]
+
+[project.scripts]
+dryfire = "dryfire.app:main"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["dryfire"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["recordings"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

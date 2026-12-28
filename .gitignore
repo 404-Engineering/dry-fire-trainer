@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+
+# Local data: never commit real settings, calibrations, history, clips or debug output.
+*.sqlite3
+settings.json
+settings.json.bad
+calibration-*.json
+recordings/
+clips/
+debug/
+*.avi
+DIR/
+
+# Local environment and agent files
+.env
+.env.*
+.claude/
+CLAUDE.md
+.mcp.json
