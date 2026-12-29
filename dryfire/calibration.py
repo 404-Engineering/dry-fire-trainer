@@ -84,23 +84,30 @@ class MarkerSpot:
         return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float64)
 
 
-def marker_layout(screen_size: tuple[int, int]) -> dict[int, MarkerSpot]:
+def marker_layout(
+    screen_size: tuple[int, int], inset: tuple[int, int] = (0, 0)
+) -> dict[int, MarkerSpot]:
     """Return where each marker id goes for a screen of this size.
+
+    ``inset`` = (x, y) px kept empty at every edge (a TV that crops its picture,
+    "overscan"): the pattern is laid out in what is left. (0, 0) is the full screen.
 
     Five columns by three rows: the four corners, more along every edge, and
     three across the middle. Markers are about a sixth of the screen height,
     which still decodes when the screen fills half of a 1280-wide camera frame
     seen at an angle. Each keeps a white margin of a third of its side.
     """
-    width, height = int(screen_size[0]), int(screen_size[1])
+    full_width, full_height = int(screen_size[0]), int(screen_size[1])
+    inset_x, inset_y = max(0, int(inset[0])), max(0, int(inset[1]))
+    width, height = full_width - 2 * inset_x, full_height - 2 * inset_y
     if width < 200 or height < 120:
         raise ValueError(f"screen too small for the marker pattern: {width}x{height}")
     side = int(min(height * 0.17, width * 0.115))
     side -= side % _CELLS  # whole pixels per cell keeps the marker crisp
     side = max(side, _CELLS * 2)
     margin = max(side // 3, 4)
-    xs = np.linspace(margin, width - margin - side, MARKER_COLS)
-    ys = np.linspace(margin, height - margin - side, MARKER_ROWS)
+    xs = inset_x + np.linspace(margin, width - margin - side, MARKER_COLS)
+    ys = inset_y + np.linspace(margin, height - margin - side, MARKER_ROWS)
     layout = {}
     for row in range(MARKER_ROWS):
         for col in range(MARKER_COLS):
@@ -113,23 +120,25 @@ def _dictionary() -> Any:
     return cv2.aruco.getPredefinedDictionary(_DICTIONARY_ID)
 
 
-def render_markers(screen_size: tuple[int, int]) -> np.ndarray:
+def render_markers(
+    screen_size: tuple[int, int], inset: tuple[int, int] = (0, 0)
+) -> np.ndarray:
     """Return the marker pattern as a grey image, shape (height, width), white field."""
     width, height = int(screen_size[0]), int(screen_size[1])
     image = np.full((height, width), 255, np.uint8)
     dictionary = _dictionary()
-    for spot in marker_layout(screen_size).values():
+    for spot in marker_layout(screen_size, inset).values():
         marker = cv2.aruco.generateImageMarker(dictionary, spot.marker_id, spot.side)
         image[spot.y : spot.y + spot.side, spot.x : spot.x + spot.side] = marker
     return image
 
 
-def draw_markers(surface: Any) -> None:
-    """Fill a pygame surface (the full screen) with the marker pattern."""
+def draw_markers(surface: Any, inset: tuple[int, int] = (0, 0)) -> None:
+    """Fill a pygame surface (the full screen) with the marker pattern (see ``marker_layout``)."""
     import pygame
 
     size = surface.get_size()
-    grey = render_markers(size)
+    grey = render_markers(size, inset)
     rgb = np.repeat(grey[:, :, None], 3, axis=2)
     picture = pygame.image.frombuffer(rgb.tobytes(), size, "RGB")
     surface.blit(picture, (0, 0))
@@ -351,6 +360,7 @@ def _fit(
     screen_size: tuple[int, int],
     camera_size: tuple[int, int],
     max_error_px: float | None,
+    inset: tuple[int, int] = (0, 0),
 ) -> CalibrationResult:
     """Fit the homography from detected marker corners and judge it."""
     seen = len(corners)
@@ -363,7 +373,7 @@ def _fit(
     if seen < MIN_MARKERS:
         return _fail(f"Only {seen} of {MARKER_COUNT} markers seen: {MOVE_CAMERA_HINT}.", corners)
 
-    layout = marker_layout(screen_size)
+    layout = marker_layout(screen_size, inset)
     ids = sorted(corners)
     cam = np.concatenate([corners[i] for i in ids]).astype(np.float64)
     screen = np.concatenate([layout[i].corners() for i in ids])
@@ -445,6 +455,7 @@ def calibrate_frame(
     screen_size: tuple[int, int],
     *,
     max_error_px: float | None = None,
+    inset: tuple[int, int] = (0, 0),
 ) -> CalibrationResult:
     """Calibrate from one camera frame showing the marker pattern.
 
@@ -455,7 +466,7 @@ def calibrate_frame(
     """
     screen_size = (int(screen_size[0]), int(screen_size[1]))
     corners = detect_markers(frame_bgr)
-    return _fit(corners, screen_size, _frame_size(frame_bgr), max_error_px)
+    return _fit(corners, screen_size, _frame_size(frame_bgr), max_error_px, inset)
 
 
 def calibrate_frames(
@@ -463,6 +474,7 @@ def calibrate_frames(
     screen_size: tuple[int, int],
     *,
     max_error_px: float | None = None,
+    inset: tuple[int, int] = (0, 0),
 ) -> CalibrationResult:
     """Calibrate from several frames of a still camera, for a steadier result.
 
@@ -486,7 +498,7 @@ def calibrate_frames(
     if camera_size is None:
         return CalibrationResult(None, "No camera frames to calibrate from.", 0)
     corners = {i: np.median(np.stack(quads), axis=0) for i, quads in per_marker.items()}
-    result = _fit(corners, screen_size, camera_size, max_error_px)
+    result = _fit(corners, screen_size, camera_size, max_error_px, inset)
     if result.ok and count > 1:
         result.message += f" ({count} frames combined)"
     return result

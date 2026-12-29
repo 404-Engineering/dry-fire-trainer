@@ -43,7 +43,7 @@ Options:
 | Command | What it does |
 |---|---|
 | `uv run dryfire` | Full screen on the largest display (or the one remembered) |
-| `uv run dryfire --display 1` | Full screen on display 1 (0 is usually the built-in screen); remembered |
+| `uv run dryfire --display 1` | Full screen on display 1 (0 is usually the Mac's own screen); remembered together with that screen's pixel size, so it is found again if the displays are numbered differently next time (see "Using a TV") |
 | `uv run dryfire --windowed` | A normal window, for looking around |
 | `uv run dryfire --no-camera` | Mouse practice only, the camera is never opened |
 | `uv run dryfire --fake-camera` | A synthetic camera: the whole chain runs with no hardware |
@@ -78,6 +78,48 @@ saved at once.
    from 3 m on a 27 inch screen.) See "Targets" below.
 5. **Camera**: the name is picked from the cameras found. Only that camera is ever opened; if
    it is missing the app says so, lists what it found, and offers mouse practice instead.
+
+## Using a TV as the target screen
+
+Works with the TV as the only display or next to the Mac's own screen.
+A step-by-step guide for an Intel Mac with a TV (install, camera permission, camera
+placement) is in [`intel-mac-tv-setup.md`](intel-mac-tv-setup.md).
+
+1. **TV mode.** Set the TV's picture mode to **PC**, **Game** or **Just Scan** (names vary:
+   "Screen fit", "1:1", "Full pixel", "Overscan off"). Turn off sharpening, motion smoothing and
+   every picture "enhancer": they add delay and blur the spot. Turn on the TV's game/low-latency mode.
+2. **Resolution.** Set the Mac to **1920x1080 (scaled)** for the TV. On an Intel Mac a 4K
+   screen means every redraw is four times the pixels, which is heavier
+   than the trainer needs and can slow the screen down. 1920x1080 is lighter and still sharp
+   enough for a laser spot. 3840x2160 is still supported: the app takes the real pixel size of the
+   screen and the lit width you enter, so sizes on the glass stay right in either mode. Keep the
+   resolution 16:9 (the TV's own shape).
+3. **Choose it.** Menu, Settings, "Screen to use" (Left/Right) or `uv run dryfire --display N`.
+   The app remembers that screen by its pixel size; when the TV is unplugged, plugged in again or
+   the numbering changes, it still finds the TV. If it is not connected the app uses the largest
+   screen and says so on the menu. Choosing "automatic" goes back to the largest screen.
+4. **Size.** In Settings, "Display profile": press N and name a new profile ("TV"), then
+   Enter on "... or type the diagonal" and type the inches, or measure the lit picture with a tape
+   measure and type "Lit width of the screen". For example, a 16:9 TV whose lit picture is 1219 mm
+   (48 in) wide and 686 mm tall is a 55 in screen: type 55 (about 1218 x 685 mm). Each profile
+   has its own calibration file, so the monitor and the TV never share one.
+5. **Edge check (overscan).** In Settings press **E**. Nested frames marked 0 % to 10 % appear.
+   If the outermost frames are cut off, the TV is cropping its picture: first try step 1 again.
+   If some crop remains, find the outermost frame whose four sides you can all see and press
+   Right until the setting shows its number. The app then keeps the calibration markers, moving targets and the
+   fit check inside that strip. 0 % (the default) changes nothing. **Calibrate again** after you
+   change it.
+6. **Standing distance.** For a TV about 7 ft (2.134 m) from the shooter, set "Shooter distance
+   from the screen" to 2.134 (the 3 m in the examples above is the default for a monitor). All
+   built-in targets fit a 1219 mm wide picture (a 55 in TV) from there, with 5 % overscan on each side.
+7. **Text size.** Menu text is capped at 44 px. On a 1219 mm wide TV that is about 14 mm tall in
+   a 4K mode and about 28 mm in the 1920x1080 mode, fine from 2.134 m.
+8. **TV off, input switched, Mac asleep.** Quitting the app first is simplest. If you do not, a
+   training session pauses (nothing counts while paused) and, when the TV is back, the app opens
+   full screen on it again and shows "Screen came back - press SPACE to resume"; Space settles the
+   camera again and carries on, Esc ends the session (saved). The menu just comes back. Details and
+   a check to do once with your TV: section 8 of
+   [`intel-mac-tv-setup.md`](intel-mac-tv-setup.md).
 
 ## Targets
 

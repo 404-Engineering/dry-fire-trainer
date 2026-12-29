@@ -310,6 +310,11 @@ class CameraPipeline:
             self.detector.set_mask(self._mask)
             self.brightness = None
 
+    def relearn(self) -> None:
+        """Learn the background afresh (after a pause: the screen may have been off)."""
+        with self._lock:
+            self.detector.set_mask(self._mask)
+
     def hold_off(self, seconds: float) -> None:
         """Ignore flashes that start within the next ``seconds`` (the picture is changing)."""
         self._hold_until = time.monotonic() + seconds

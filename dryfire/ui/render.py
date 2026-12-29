@@ -171,9 +171,9 @@ def counter_place(
     return (left, top)
 
 
-def markers_bgr(screen_size: tuple[int, int]) -> np.ndarray:
+def markers_bgr(screen_size: tuple[int, int], inset: tuple[int, int] = (0, 0)) -> np.ndarray:
     """Return the calibration marker pattern as a BGR image (for the fake camera's screen)."""
-    return cv2.cvtColor(render_markers(screen_size), cv2.COLOR_GRAY2BGR)
+    return cv2.cvtColor(render_markers(screen_size, inset), cv2.COLOR_GRAY2BGR)
 
 
 def frame_to_surface(frame_bgr: np.ndarray, max_size: tuple[int, int]) -> pygame.Surface:

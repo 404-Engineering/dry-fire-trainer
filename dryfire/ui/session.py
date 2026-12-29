@@ -105,21 +105,36 @@ def motion_bounds(
     scale: float,
     screen_size: tuple[int, int],
     hud_margin_px: float = 0.0,
+    inset: tuple[int, int] = (0, 0),
 ) -> motion.Bounds:
     """Return where the target centre may be: on screen and out of the calibration margins.
 
     With ``hud_margin_px`` the target also keeps that far from the top and
     bottom edges (the text of the training screen), but only if that still
     leaves it room to move up and down; otherwise the calibration margin
-    alone is used. The room sideways is the same either way.
+    alone is used. The room sideways is the same either way. ``inset`` (x, y px) is
+    the strip a TV crops at each edge: the calibration margin is measured inside it.
     """
     size = target_size_px(target, scale)
-    margin = motion.calibration_margin_px(screen_size)
-    plain = motion.centre_bounds(screen_size, size, margin)
-    if hud_margin_px <= margin:
+    inset_x, inset_y = max(0, int(inset[0])), max(0, int(inset[1]))
+    if inset_x or inset_y:
+        inner = (int(screen_size[0]) - 2 * inset_x, int(screen_size[1]) - 2 * inset_y)
+        margin = motion.calibration_margin_px(inner)
+    else:
+        margin = motion.calibration_margin_px(screen_size)
+    margin_x, margin_y = margin + inset_x, margin + inset_y
+    plain = motion.centre_bounds(screen_size, size, margin_x, margin_y)
+    if hud_margin_px <= margin_y:
         return plain
-    roomy = motion.centre_bounds(screen_size, size, margin, hud_margin_px)
+    roomy = motion.centre_bounds(screen_size, size, margin_x, max(hud_margin_px, margin_y))
     return roomy if roomy.can_move_y else plain
+
+
+def inset_for(settings: Settings, screen_size: tuple[int, int]) -> tuple[int, int]:
+    """Return the strip (x, y px) kept clear at each edge for the TV's overscan setting."""
+    from dryfire.displays import overscan_inset_px
+
+    return overscan_inset_px(screen_size, settings.overscan_pct)
 
 
 def mode_problem(
@@ -130,7 +145,8 @@ def mode_problem(
         return None
     target = session_target(settings, mode)
     scale = px_per_target_mm(display, settings.shooter_distance_m, settings.simulated_range_m)
-    bounds = motion_bounds(target, scale, (int(screen_size[0]), int(screen_size[1])))
+    size = (int(screen_size[0]), int(screen_size[1]))
+    bounds = motion_bounds(target, scale, size, 0.0, inset_for(settings, size))
     return motion.motion_problem(mode, settings.motion_pattern, bounds)
 
 
@@ -317,8 +333,10 @@ class SessionController:
             display, settings.shooter_distance_m, settings.simulated_range_m
         )
         self.centre = (self.screen_size[0] / 2.0, self.screen_size[1] / 2.0)
+        self.inset = inset_for(settings, self.screen_size)
         self.fit = fit_on_display(
-            self.target.size_mm, display, settings.shooter_distance_m, settings.simulated_range_m
+            self.target.size_mm, display, settings.shooter_distance_m, settings.simulated_range_m,
+            max(self.inset),
         )
         self.records: list[ShotRecord] = []
         self.string = 1
@@ -340,7 +358,9 @@ class SessionController:
             wanted = TRAINING_STATIC
         self.wanted_mode = wanted
         self.target_px = target_size_px(self.target, self.scale)
-        self.bounds = motion_bounds(self.target, self.scale, self.screen_size, hud_margin_px)
+        self.bounds = motion_bounds(
+            self.target, self.scale, self.screen_size, hud_margin_px, self.inset
+        )
         # Why the target stays still although moving or jump was asked for, or None.
         self.motion_note = motion.motion_problem(wanted, s.motion_pattern, self.bounds)
         self.training_mode = TRAINING_STATIC if self.motion_note else wanted

@@ -11,7 +11,7 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from dryfire import config
+from dryfire import config, displays
 from dryfire.geometry import drawn_size_mm, fit_on_display
 from dryfire.motion import speed_label
 from dryfire.targets import all_targets
@@ -89,6 +89,7 @@ class SettingsEditor:
         fullscreen: bool = True,
         camera_names: Sequence[str] = (),
         display_count: int = 1,
+        display_sizes: Sequence[tuple[int, int]] = (),
         save: Callable[[Settings], None] = config.save_settings,
         on_change: Callable[[str], None] | None = None,
     ) -> None:
@@ -97,6 +98,7 @@ class SettingsEditor:
         self.fullscreen = fullscreen
         self.camera_names = list(camera_names)
         self.display_count = max(1, int(display_count))
+        self.display_sizes = [(int(w), int(h)) for w, h in display_sizes]
         self._save = save
         self._on_change = on_change
         self.rows: list[Row] = self._build()
@@ -157,8 +159,9 @@ class SettingsEditor:
         target = load_target(s)
         try:
             fit = fit_on_display(
-                target.size_mm, display, s.shooter_distance_m, s.simulated_range_m
-            )
+                target.size_mm, display, s.shooter_distance_m, s.simulated_range_m,
+                max(displays.overscan_inset_px(self.screen_size, s.overscan_pct)),
+            )  # fmt: skip
         except ValueError as exc:
             return str(exc)
         return fit_message(target, fit, s)
@@ -398,17 +401,14 @@ class SettingsEditor:
         )  # fmt: skip
 
         def diagonal() -> float:
-            p = self._profile()
-            return math.hypot(p.width_mm, p.height_mm) / MM_PER_INCH
+            return displays.diagonal_inches(self._profile())
 
         def set_diagonal(inches: float) -> None:
             p = self._profile()
             width_px, height_px = self.screen_size if self.fullscreen else (
                 p.width_px, p.height_px
             )
-            diagonal_px = math.hypot(width_px, height_px)
-            p.width_mm = round(inches * MM_PER_INCH * width_px / diagonal_px, 1)
-            p.height_mm = round(inches * MM_PER_INCH * height_px / diagonal_px, 1)
+            p.width_mm, p.height_mm = displays.lit_size_from_diagonal(inches, width_px, height_px)
 
         rows.append(
             Row(
@@ -421,15 +421,22 @@ class SettingsEditor:
         )  # fmt: skip
 
         def index_text() -> str:
-            return "automatic (largest)" if s.display_index < 0 else f"display {s.display_index}"
+            if s.display_index < 0:
+                return "automatic (largest)"
+            size = (s.display_width_px, s.display_height_px)
+            if min(size) > 0:
+                return f"display {s.display_index} ({size[0]}x{size[1]})"
+            return f"display {s.display_index}"
 
         def step_index(direction: int) -> None:
             options = list(range(-1, self.display_count))
-            s.display_index = cycle(options, s.display_index, direction)
+            displays.remember_screen(
+                s, cycle(options, s.display_index, direction), self.display_sizes
+            )
 
         rows.append(
             Row("display_index", "Screen to use", index_text, step_index,
-                hint="takes effect the next time the app starts")
+                hint="remembered by its size; takes effect the next time the app starts")
         )  # fmt: skip
 
         # ---- camera

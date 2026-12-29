@@ -614,7 +614,7 @@ class _SelfTest:
     # ------------------------------------------------------------------ stages
 
     def open_screen(self) -> None:
-        from dryfire.app import choose_display
+        from dryfire.displays import choose_screen
 
         self.stage("opening the screen")
         pygame.display.init()
@@ -622,7 +622,12 @@ class _SelfTest:
         theme.reset_fonts()
         sizes = pygame.display.get_desktop_sizes()
         try:
-            index = choose_display(self.display_arg, self.settings.display_index, sizes)
+            index, _note = choose_screen(
+                self.display_arg,
+                self.settings.display_index,
+                (self.settings.display_width_px, self.settings.display_height_px),
+                sizes,
+            )
         except ValueError as exc:
             raise SelfTestError(str(exc)) from exc
         self.screen, self.display_info = pacing.open_display(

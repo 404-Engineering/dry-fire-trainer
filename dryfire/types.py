@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # Placeholder for a 27 inch 16:9 panel. The app lets the user correct it.
+OVERSCAN_PCT_MAX = 10.0  # the most overscan (percent per side) the setting allows
 DEFAULT_DISPLAY_NAME = "monitor"
 DEFAULT_DISPLAY_WIDTH_PX = 2560
 DEFAULT_DISPLAY_HEIGHT_PX = 1440
@@ -311,6 +312,13 @@ class Settings:
     # Real diameter of the small circle in mm (whole mm are used), drawn like every
     # target at its true apparent size for the simulated range.
     jump_circle_mm: float = DEFAULT_JUMP_CIRCLE_MM
+    # Added for a TV as the target screen. Old settings files load with these defaults.
+    # The pixel size of the screen chosen in Settings or with --display (0 = none
+    # remembered): displays reorder when a TV is plugged in, so the size finds it again.
+    display_width_px: int = 0
+    display_height_px: int = 0
+    # Percent of the width and height a TV crops at each edge (overscan); 0 = none.
+    overscan_pct: float = 0.0
 
     def display(self) -> DisplayProfile:
         """Return the active display profile.
@@ -360,6 +368,10 @@ class Settings:
             settings.jump_target = "circle"
         if not JUMP_CIRCLE_MM_MIN <= settings.jump_circle_mm <= JUMP_CIRCLE_MM_MAX:
             settings.jump_circle_mm = DEFAULT_JUMP_CIRCLE_MM
+        if not 0.0 <= settings.overscan_pct <= OVERSCAN_PCT_MAX:
+            settings.overscan_pct = 0.0
+        if settings.display_width_px < 0 or settings.display_height_px < 0:
+            settings.display_width_px = settings.display_height_px = 0
         settings.detect = DetectParams.from_dict(data.get("detect"))
         raw_displays = data.get("displays")
         if isinstance(raw_displays, dict):

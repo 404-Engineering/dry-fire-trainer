@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 import pygame
 
 from dryfire import config
+from dryfire.display_watch import LOST, RETURNED, SLEPT
 from dryfire.history_view import mode_text
 from dryfire.ui import pacing, render, theme
 from dryfire.ui.exposure import PICTURE_REFERENCE, ExposureSetup
@@ -82,6 +83,13 @@ FRAME_TIMES_FILE = "frame_times.txt"
 FRAME_TIMES_MIN_FRAMES = 120  # shorter than two seconds says nothing
 FRAME_TIMES_KEEP = 36000  # the last ten minutes at 60 frames a second
 
+PAUSE_LOST = "lost"  # the screen is gone: waiting for it
+PAUSE_BACK = "back"  # the screen is there again: waiting for Space
+RESUME_TITLE = "Screen came back - press SPACE to resume"
+LOST_TITLE = "Screen lost - the session is paused"
+RESUME_GUARD_S = 0.5
+"""After the screen comes back, Space is taken only after this long (not a key from before)."""
+
 SPEED_UP_KEYS = (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS)
 SPEED_DOWN_KEYS = (pygame.K_MINUS, pygame.K_KP_MINUS)
 
@@ -108,6 +116,7 @@ class TrainingScreen(Screen):
     """One training session."""
 
     wants_camera_events = True
+    needs_fixed_size = True
 
     def __init__(self, app: App, mode: str) -> None:
         super().__init__(app)
@@ -155,6 +164,10 @@ class TrainingScreen(Screen):
                 f"{c.motion_note[:1].upper()}{c.motion_note[1:]}: the target stays still "
                 "in this session (static)."
             )
+        # The screen went away or the Mac slept: PAUSE_LOST or PAUSE_BACK, "" while running.
+        self.paused = ""
+        self.pause_reason = ""
+        self.resume_after = 0.0
         self.colour_note = ""
         if c.animated and mode == MODE_CAMERA and app.settings.detect.red_dominance <= 0:
             self.colour_note = COLOUR_TEST_OFF
@@ -168,6 +181,8 @@ class TrainingScreen(Screen):
     def on_resume(self) -> None:
         super().on_resume()
         self._drawn_pos = self._drawn_rects = None  # another screen was shown: paint it all
+        if self.paused:
+            return  # Space resumes, and settles the camera then
         # Back from a recalibration: the pipeline has the new calibration already.
         problem = self.app.calibration_problem() if self._camera_live() else None
         if problem:
@@ -181,7 +196,111 @@ class TrainingScreen(Screen):
     @property
     def wants_smooth_frames(self) -> bool:
         """True while the target moves or jumps: the app then times its frames exactly."""
-        return self.controller.animated
+        return self.controller.animated and not self.paused
+
+    # ------------------------------------------------------------------ screen lost, Mac asleep
+
+    def display_interrupted(self, change: Any) -> None:
+        """Pause when the screen goes or the Mac slept; wait for Space when it is back.
+
+        While paused nothing is counted: camera events are thrown away, clicks and
+        simulated flashes are ignored and the target stands still. Space then
+        checks the camera (opened again if it stopped), learns the background
+        afresh and settles the exposure as at the start of a session.
+        """
+        now = self.app.now()
+        if change.kind == LOST:
+            self._pause(PAUSE_LOST, f"Paused because {change.reason}.", now)
+        elif change.kind == SLEPT:
+            reason = (
+                f"Paused because the Mac was asleep or the app was stopped "
+                f"({change.gap_s:.0f} s without a frame)."
+            )
+            self._pause(PAUSE_LOST if self.paused == PAUSE_LOST else PAUSE_BACK, reason, now)
+        elif change.kind == RETURNED and self.paused:
+            self.paused = PAUSE_BACK
+            self.resume_after = now + RESUME_GUARD_S
+            self.dirty = True
+
+    def _pause(self, state: str, reason: str, now: float) -> None:
+        c = self.controller
+        if not self.paused:
+            c.pause_motion(now)
+            self.auto_sim = False
+            self.flash_request = self.flash_on = None
+            self.flash_new = False
+            # A simulated flash that was on the screen is not counted as missed.
+            c.sim_drawn -= len(c.pending_sim)
+            c.pending_sim.clear()
+            self.exposure = None
+            self.reference_level = None
+            self._drain()
+            self.pause_reason = reason
+        elif state == PAUSE_LOST and self.paused != PAUSE_LOST:
+            self.pause_reason = reason
+        self.paused = state
+        if state == PAUSE_BACK:
+            self.resume_after = now + RESUME_GUARD_S
+        self._drawn_pos = self._drawn_rects = None
+        self._last_flip = None
+        self.dirty = True
+
+    def _resume(self) -> None:
+        """Space after a pause: check the camera, settle it again, and carry on."""
+        self.paused = ""
+        self.pause_reason = ""
+        self.banner = ""
+        self._drawn_pos = self._drawn_rects = None
+        self.dirty = True
+        if self.controller.mode != MODE_CAMERA or self.camera_lost:
+            return  # the mouse needs nothing; a lost camera keeps its own note (M or R)
+        # A camera that stopped while the Mac slept is opened again here.
+        error = self.app.ensure_camera() or self.app.calibration_problem()
+        self._drawn_pos = self._drawn_rects = None  # "Opening the camera" may have been painted
+        if error:
+            self.camera_lost = f"The camera after the pause: {error}"
+            return
+        self.app.pipeline.relearn()  # the screen was dark or off: what it saw before is old
+        self._settle()
+
+    def _drop_while_paused(self) -> None:
+        """Throw camera events away while paused; a lost camera is still noted."""
+        p = self.app.pipeline
+        if p is None:
+            return
+        while True:
+            try:
+                event = p.events.get_nowait()
+            except queue.Empty:
+                return
+            if event.kind == "lost" and self.controller.mode == MODE_CAMERA:
+                self.camera_lost = event.message
+                self.dirty = True
+
+    def _render_paused(self, surface: pygame.Surface) -> None:
+        """The pause picture: what happened, and the key that carries on."""
+        surface.fill(theme.COLOUR_BLACK)
+        width, height = surface.get_size()
+        u = theme.unit(height)
+        ix, _ = self.app.overscan_inset()
+        title = LOST_TITLE if self.paused == PAUSE_LOST else RESUME_TITLE
+        theme.text(surface, title, (width / 2, height * 0.3), int(u * 1.5),
+                   theme.COLOUR_TRAIN_NOTE, "midtop")  # fmt: skip
+        lines = [self.pause_reason]
+        if self.paused == PAUSE_LOST:
+            lines.append("Waiting for the screen to come back.")
+        lines.append("Nothing is counted while paused. The shots so far are saved.")
+        if self.camera_lost:
+            lines.append(self.camera_lost)
+        lines.append("Esc: end the session." if self.paused == PAUSE_LOST
+                     else "Space: carry on (the camera settles first).   Esc: end the session.")
+        tally = self.controller.tally(True)
+        lines.append(
+            f"Session so far: {tally.shots} shots  {tally.hits} hits  {tally.points} points"
+        )
+        theme.draw_lines(surface, [line for line in lines if line],
+                         (u * 2 + ix, height * 0.3 + u * 2.5), int(u * 0.9), theme.COLOUR_HUD,
+                         max_width=width - 4 * u - 2 * ix)  # fmt: skip
 
     def _note_frame(self, now: float) -> None:
         """Keep the time since the last frame, while the target is free to move."""
@@ -367,6 +486,17 @@ class TrainingScreen(Screen):
 
     def handle_event(self, event: Any) -> None:
         c = self.controller
+        if self.paused:
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    self.finish()
+                elif (
+                    event.key == pygame.K_SPACE
+                    and self.paused == PAUSE_BACK
+                    and self.app.now() >= self.resume_after
+                ):
+                    self._resume()
+            return  # nothing else counts while paused: no clicks, no flashes
         if event.type == pygame.KEYDOWN:
             self.dirty = True
             if event.key == pygame.K_ESCAPE:
@@ -456,6 +586,9 @@ class TrainingScreen(Screen):
     def update(self, dt: float, now: float) -> None:
         c = self.controller
         p = self.app.pipeline
+        if self.paused:
+            self._drop_while_paused()  # frames from during or right after the gap: no shots
+            return
         if c.mode == MODE_CAMERA and p is not None:
             while True:
                 try:
@@ -496,6 +629,8 @@ class TrainingScreen(Screen):
 
     def after_flip(self, now: float) -> None:
         c = self.controller
+        if self.paused:
+            return  # the target waits; nothing was drawn that a shot could be scored against
         if c.animated:
             self._note_frame(now)
             if self._drawn_pos is not None and self.reference_level is None:
@@ -522,7 +657,7 @@ class TrainingScreen(Screen):
     def draw(self, surface: pygame.Surface) -> None:
         """Repaint what changed. A still target: as every screen. Moving or jump: see the top."""
         c = self.controller
-        if not c.animated or self.reference_level is not None:
+        if self.paused or not c.animated or self.reference_level is not None:
             if self.dirty:
                 self._drawn_pos = self._drawn_rects = None  # the next moving frame starts afresh
             super().draw(surface)
@@ -624,6 +759,9 @@ class TrainingScreen(Screen):
     def render(self, surface: pygame.Surface) -> None:
         """Paint the whole screen with the target where it stands (the still target's way)."""
         c = self.controller
+        if self.paused:
+            self._render_paused(surface)
+            return
         if self.reference_level is not None:
             render.draw_reference_field(surface, self.reference_level)
             return
@@ -651,6 +789,8 @@ class TrainingScreen(Screen):
         u = theme.unit(height)
         small = int(u * 0.8)
         records = c.string_records()
+        # A TV may crop its edges: keep the text inside the strip the overscan setting leaves.
+        ix, iy = self.app.overscan_inset()
 
         # Top left: what is being shot at. Top right: the running tally.
         s = self.app.settings
@@ -666,8 +806,8 @@ class TrainingScreen(Screen):
             lines.append(mode_text(c.training_mode, c.pattern, c.speed_mm_s))
         elif c.training_mode == TRAINING_JUMP:
             lines.append(jump_rule_text(s.jump_after_hits))
-        top = theme.draw_lines(surface, lines, (u, u // 2), small, theme.COLOUR_HUD)
-        y = u // 2
+        top = theme.draw_lines(surface, lines, (u + ix, u // 2 + iy), small, theme.COLOUR_HUD)
+        y = u // 2 + iy
         for label, whole in (("String", False), ("Session", True)):
             tally, group = c.tally(whole), c.group(whole)
             size_text = f"{group.extreme_spread_mm:.0f} mm" if group.has_group else "-"
@@ -675,7 +815,7 @@ class TrainingScreen(Screen):
                 f"{label}: {tally.shots} shots  {tally.hits} hits  {tally.points} points  "
                 f"group {size_text}"
             )
-            theme.text(surface, line, (width - u, y), small, theme.COLOUR_HUD, "topright")
+            theme.text(surface, line, (width - u - ix, y), small, theme.COLOUR_HUD, "topright")
             y += int(small * 1.35)
 
         last = records[-1] if records else None
@@ -689,15 +829,15 @@ class TrainingScreen(Screen):
                 colour = theme.COLOUR_OK
             else:
                 message, colour = f"Shot {last.number}:  miss", theme.COLOUR_TRAIN_NOTE
-            theme.text(surface, message, (width / 2, u // 2), int(u * 1.3), colour, "midtop")
+            theme.text(surface, message, (width / 2, u // 2 + iy), int(u * 1.3), colour, "midtop")
             if last.sim_error_px is not None:
                 theme.text(
                     surface,
                     f"simulated flash: detected {last.sim_error_mm:.1f} mm "
                     f"({last.sim_error_px:.0f} px) from where it was drawn",
-                    (width / 2, u * 2), small, theme.COLOUR_HUD, "midtop",
+                    (width / 2, u * 2 + iy), small, theme.COLOUR_HUD, "midtop",
                 )  # fmt: skip
-        top = max(top, y, u * 2 + int(small * 1.35))
+        top = max(top, y, u * 2 + iy + int(small * 1.35))
 
         notes: list[tuple[str, tuple[int, int, int]]] = []
         if self.camera_lost:
@@ -721,8 +861,8 @@ class TrainingScreen(Screen):
             notes.append((self.fit_warning, theme.COLOUR_HUD))
         if self.auto_sim:
             notes.append(("Auto simulated flashes are ON (A turns them off).", theme.COLOUR_HUD))
-        bottom = height - u * 2 - int(small * 1.35) * len(notes)
-        theme.draw_lines(surface, notes, (u, bottom), small, max_width=width - 2 * u)
+        bottom = height - u * 2 - iy - int(small * 1.35) * len(notes)
+        theme.draw_lines(surface, notes, (u + ix, bottom), small, max_width=width - 2 * u - 2 * ix)
         keys = "Space: new string   Esc: end session"
         if c.training_mode == TRAINING_MOVING:
             keys += "   P: pattern   + and -: speed"
@@ -732,7 +872,8 @@ class TrainingScreen(Screen):
         else:
             keys += "   click: place a shot"
         theme.text(
-            surface, keys, (u, height - u // 2), int(u * 0.7), theme.COLOUR_HUD, "bottomleft"
-        )
-        bottom = max(0, min(bottom, height - u * 2))
+            surface, keys, (u + ix, height - u // 2 - iy), int(u * 0.7),
+            theme.COLOUR_HUD, "bottomleft",
+        )  # fmt: skip
+        bottom = max(0, min(bottom, height - u * 2 - iy))
         return [pygame.Rect(0, 0, width, top), pygame.Rect(0, bottom, width, height - bottom)]

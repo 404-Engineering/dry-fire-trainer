@@ -68,6 +68,9 @@ def test_field_names_match_the_agreed_shapes() -> None:
         "motion_delay_ms",
         "jump_target",
         "jump_circle_mm",
+        "display_width_px",
+        "display_height_px",
+        "overscan_pct",
     ]
 
 

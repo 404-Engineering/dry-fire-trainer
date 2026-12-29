@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pygame
 
+from dryfire import displays
 from dryfire.history_view import draw_session_plot, mode_text
 from dryfire.motion import speed_mm_s
 from dryfire.types import TRAINING_MODES
@@ -48,6 +49,10 @@ class Screen:
     wants_smooth_frames = False
     """True while the screen shows something that moves: the app then times its frames exactly."""
 
+    needs_fixed_size = False
+    """True for a screen drawn for one screen size (a session): ended if the screen comes
+    back at another size."""
+
     def __init__(self, app: App) -> None:
         self.app = app
         self.dirty = True
@@ -64,6 +69,13 @@ class Screen:
 
     def on_leave(self) -> None:
         """Called when the screen is popped (or the app stops)."""
+
+    def display_interrupted(self, change: Any) -> None:
+        """The screen went away, came back, or the Mac slept (a ``DisplayChange``).
+
+        Most screens need nothing: the app opens the window again and they are
+        repainted. A training session pauses.
+        """
 
     def handle_event(self, event: Any) -> None:
         """Handle one pygame event."""
@@ -376,6 +388,7 @@ class SettingsScreen(Screen):
             fullscreen=app.fullscreen,
             camera_names=app.camera_names(),
             display_count=app.display_count,
+            display_sizes=app.options.display_sizes,
             on_change=app.settings_changed,
         )
         self.selected = 0
@@ -412,6 +425,8 @@ class SettingsScreen(Screen):
                 self.editor.adjust(self._row().key, +1)
         elif event.key == pygame.K_n:
             self.typing, self.naming_display = "", True
+        elif event.key == pygame.K_e:
+            self.app.push(EdgeCheckScreen(self.app))
         elif event.key == pygame.K_d:
             self.editor.reset_detection()
             self.message = "Detection settings are back to their defaults."
@@ -480,8 +495,30 @@ class SettingsScreen(Screen):
         self._footer(
             surface,
             "Up/Down: choose   Left/Right: change   Enter: type a value   N: new display profile"
-            "   D: reset detection   Esc: back   (saved at once)",
+            "   D: reset detection   E: TV edge check (overscan)   Esc: back   (saved at once)",
         )
+
+
+class EdgeCheckScreen(Screen):
+    """Shows nested frames so a TV's cropped edges (overscan) can be read off.
+
+    Left/Right set the overscan percent (saved at once); any other key leaves.
+    """
+
+    def handle_event(self, event: Any) -> None:
+        if event.type != pygame.KEYDOWN:
+            return
+        if event.key in (pygame.K_LEFT, pygame.K_RIGHT):
+            step = displays.OVERSCAN_PCT_STEP
+            self.app.set_overscan(
+                self.app.settings.overscan_pct + (step if event.key == pygame.K_RIGHT else -step)
+            )
+            self.dirty = True
+        else:
+            self.app.pop()
+
+    def render(self, surface: pygame.Surface) -> None:
+        displays.draw_edge_pattern(surface, self.app.settings.overscan_pct)
 
 
 class SummaryScreen(Screen):

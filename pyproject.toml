@@ -3,13 +3,22 @@ name = "dryfire"
 version = "0.1.0"
 description = "Dry-fire laser trainer: on-screen targets, webcam shot detection, scoring and history. Unloaded firearm only, no ammunition in the room."
 requires-python = ">=3.12,<3.13"
+# On an Intel Mac (seen on macOS 26.6) CoreMedia from pyobjc 13.x does not import ("Library not loaded:
+# libswiftCoreMedia.dylib"), so x86_64 stays on 12.1 (the version tested there). Apple Silicon is unpinned (newest, 13.1).
 dependencies = [
     "pygame-ce",
     "opencv-python",
     "numpy",
-    "pyobjc-framework-AVFoundation",
-    "pyobjc-framework-CoreMedia",
-    "pyobjc-framework-Quartz",
+    "pyobjc-core; platform_machine != 'x86_64'",
+    "pyobjc-core==12.1.*; platform_machine == 'x86_64'",
+    "pyobjc-framework-AVFoundation; platform_machine != 'x86_64'",
+    "pyobjc-framework-AVFoundation==12.1.*; platform_machine == 'x86_64'",
+    "pyobjc-framework-Cocoa; platform_machine != 'x86_64'",
+    "pyobjc-framework-Cocoa==12.1.*; platform_machine == 'x86_64'",
+    "pyobjc-framework-CoreMedia; platform_machine != 'x86_64'",
+    "pyobjc-framework-CoreMedia==12.1.*; platform_machine == 'x86_64'",
+    "pyobjc-framework-Quartz; platform_machine != 'x86_64'",
+    "pyobjc-framework-Quartz==12.1.*; platform_machine == 'x86_64'",
 ]
 
 [project.scripts]

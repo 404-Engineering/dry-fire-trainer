@@ -23,11 +23,12 @@ from typing import Any
 
 import pygame
 
-from dryfire import config
+from dryfire import config, displays
 from dryfire.calibration import Calibration
+from dryfire.display_watch import LOST, RETURNED, SLEPT, DisplayWatch
 from dryfire.history import HistoryError, HistoryStore
 from dryfire.history_view import run_history_screen
-from dryfire.types import Settings
+from dryfire.types import OVERSCAN_PCT_MAX, Settings
 from dryfire.ui import pacing, theme
 from dryfire.ui.pipeline import (
     CameraPipeline,
@@ -51,6 +52,8 @@ WINDOW_SIZE = (1280, 720)
 CAMERA_REAL = "real"
 CAMERA_FAKE = "fake"
 CAMERA_NONE = "none"
+CAMERA_STALE_S = 1.5
+"""After the Mac slept: a camera whose newest frame is older than this is opened again."""
 
 EventSource = Callable[[], Iterable[Any]] | Iterable[Iterable[Any]]
 
@@ -62,6 +65,14 @@ class AppOptions:
     camera_mode: str = CAMERA_REAL
     fullscreen: bool = True
     display_count: int = 1
+    # Pixel sizes of the connected screens (for remembering the chosen one), and a
+    # note to show when the remembered screen was not found.
+    display_sizes: tuple[tuple[int, int], ...] = ()
+    screen_note: str = ""
+    # Watch for the screen going away (TV off, input switched) and for the Mac
+    # sleeping; ``display_index`` is the screen the window was opened on.
+    watch_displays: bool = False
+    display_index: int = 0
 
 
 def _open_real_camera(settings: Settings) -> Any:
@@ -90,6 +101,9 @@ class App:
         *,
         camera_opener: Callable[[Settings], Any] | None = None,
         camera_lister: Callable[[], list[str]] | None = None,
+        display_lister: Callable[[], Sequence[tuple[int, int]]] | None = None,
+        window_opener: Callable[..., tuple[Any, dict[str, Any]]] | None = None,
+        wall_clock: Callable[[], float] | None = None,
     ) -> None:
         theme.reset_fonts()  # pygame may have been restarted since the last App
         self.screen = screen
@@ -113,6 +127,14 @@ class App:
         self.frame_wait = 0.0
         self._script: Iterator[Iterable[Any]] | None = None
         self._event_fn: Callable[[], Iterable[Any]] | None = None
+        # The screen watch (see dryfire.display_watch); None: not watched (scripted tests).
+        self._display_lister = display_lister or pygame.display.get_desktop_sizes
+        self._window_opener = window_opener or pacing.open_display
+        self.wall = wall_clock or time.time
+        self.watch: DisplayWatch | None = None
+        if self.options.watch_displays:
+            self.watch = DisplayWatch(self._watched_size())
+        self._camera_check = False  # after a sleep: is the camera still giving frames?
         self.display_profile, changed = working_display(settings, self.size, self.fullscreen)
         if changed:
             self.save_settings()
@@ -157,6 +179,76 @@ class App:
         """The clock the screens use."""
         return time.monotonic()
 
+    # ------------------------------------------------------------------ screen watch
+
+    def _watched_size(self) -> tuple[int, int]:
+        """The pixel size of the screen the window is on (from the list at the start)."""
+        sizes = self.options.display_sizes
+        index = self.options.display_index
+        if 0 <= index < len(sizes):
+            return (int(sizes[index][0]), int(sizes[index][1]))
+        return (int(self.size[0]), int(self.size[1]))
+
+    def _watch_frame(self) -> None:
+        """Look for a long gap since the last frame and for the screen going or coming back."""
+        watch = self.watch
+        if watch is None:
+            return
+        for change in watch.observe(self.now(), self.wall(), self._display_lister):
+            if change.kind == RETURNED and not self._reopen_window():
+                continue  # still no window: the screens stay as they are, tried again soon
+            if change.kind in (LOST, SLEPT, RETURNED):
+                self._camera_check = True  # the Mac may have slept: look at the camera
+            for screen in list(self.stack):
+                if screen in self.stack:
+                    screen.display_interrupted(change)
+
+    def _reopen_window(self) -> bool:
+        """Open the window again, full screen on the remembered screen. False if it failed."""
+        watch = self.watch
+        assert watch is not None
+        try:
+            sizes = [(int(w), int(h)) for w, h in self._display_lister()]
+            index, _ = displays.choose_screen(
+                None, self.options.display_index, watch.target_size, sizes
+            )
+            screen, info = self._window_opener(self.size, self.fullscreen, index)
+            new_size = tuple(screen.get_size())
+        except Exception as exc:  # noqa: BLE001 - whatever the window server raises: stay lost
+            watch.reopen_failed(str(exc))
+            return False
+        watch.reopened()
+        self.screen = screen
+        self.display_info = {**self.display_info, **info}
+        if new_size != tuple(self.size):
+            self._screen_size_changed((int(new_size[0]), int(new_size[1])))
+        for screen_ in self.stack:
+            screen_.dirty = True
+        return True
+
+    def _screen_size_changed(self, new_size: tuple[int, int]) -> None:
+        """The screen came back with another pixel size: end the session, back to the menu."""
+        old = self.size
+        ended = False
+        while any(s.needs_fixed_size for s in self.stack):
+            self.pop()  # a training session saves its shots as it leaves
+            ended = True
+        self.size = new_size
+        if self.watch is not None:
+            self.watch.target_size = (int(new_size[0]), int(new_size[1]))
+        self.display_profile, changed = working_display(self.settings, self.size, self.fullscreen)
+        if changed:
+            self.save_settings()
+        self.close_camera()  # its calibration was for the old size; opened again when needed
+        self.calibration = None
+        note = (
+            f"The screen came back at {new_size[0]}x{new_size[1]} px "
+            f"instead of {old[0]}x{old[1]}"
+        )
+        self.options.screen_note = note + (
+            ": the session was ended (shots so far saved)." if ended else "."
+        )
+
     # ------------------------------------------------------------------ settings
 
     def save_settings(self) -> None:
@@ -181,6 +273,16 @@ class App:
         else:
             self.apply_detect_params()
 
+    def set_overscan(self, pct: float) -> None:
+        """Set and save the overscan percent (0 to the maximum, in steps of half a percent)."""
+        steps = round(min(OVERSCAN_PCT_MAX, max(0.0, pct)) / displays.OVERSCAN_PCT_STEP)
+        self.settings.overscan_pct = steps * displays.OVERSCAN_PCT_STEP
+        self.save_settings()
+
+    def overscan_inset(self) -> tuple[int, int]:
+        """The strip (x, y px) kept clear at each screen edge for a TV that crops its picture."""
+        return displays.overscan_inset_px(self.size, self.settings.overscan_pct)
+
     def apply_detect_params(self) -> None:
         """Hand the current detection settings to the running detector."""
         if self.pipeline is not None:
@@ -203,9 +305,10 @@ class App:
         if mode == CAMERA_NONE:
             return "The app was started with --no-camera. Start it without that option."
         if self.pipeline is not None:
-            if self.pipeline.status == "running":
+            if self.pipeline.status == "running" and not self._camera_stale():
                 return None
             self.close_camera()
+        self._camera_check = False
         self._busy("Opening the camera ...")
         fake = mode == CAMERA_FAKE
         try:
@@ -230,6 +333,16 @@ class App:
         )
         self.pipeline.start()
         return None
+
+    def _camera_stale(self) -> bool:
+        """After a sleep or a lost screen: True when the camera has stopped giving frames."""
+        if not self._camera_check or self.pipeline is None:
+            return False
+        frame, t = self.pipeline.latest_frame()
+        if frame is not None and self.now() - t <= CAMERA_STALE_S:
+            self._camera_check = False  # frames still come: nothing to do
+            return False
+        return True
 
     def calibration_problem_for(self, camera_size: Sequence[int] | None) -> str | None:
         """Why the current calibration cannot be used with a camera of this size, or None."""
@@ -367,10 +480,19 @@ class App:
                 mm = cal.reproj_error_px / d.px_per_mm
                 state = f"calibrated, error {cal.reproj_error_px:.1f} px = {mm:.1f} mm"
             lines.append(f"Camera: {s.camera_name}, {state}")
+        if self.options.screen_note:
+            lines.append(self.options.screen_note)
+        if self.fullscreen:
+            lines.extend(displays.menu_screen_notes(d, self.size))
+        if s.overscan_pct > 0:
+            lines.append(f"Overscan: {s.overscan_pct:g}% kept clear at every edge")
         try:
             from dryfire.geometry import fit_on_display
 
-            fit = fit_on_display(target.size_mm, d, s.shooter_distance_m, s.simulated_range_m)
+            fit = fit_on_display(
+                target.size_mm, d, s.shooter_distance_m, s.simulated_range_m,
+                max(displays.overscan_inset_px(self.size, s.overscan_pct)),
+            )  # fmt: skip
             warning = fit_message(target, fit, s)
             if warning:
                 lines.append(warning)
@@ -384,11 +506,16 @@ class App:
 
     def _busy(self, message: str) -> None:
         """Paint a one-line notice now, before something that takes a moment."""
-        self.screen.fill(theme.COLOUR_BG)
-        u = theme.unit(self.size[1])
-        theme.text(self.screen, message, (self.size[0] / 2, self.size[1] / 2), int(u * 1.3),
-                   anchor="center")  # fmt: skip
-        self._flip()
+        try:
+            self.screen.fill(theme.COLOUR_BG)
+            u = theme.unit(self.size[1])
+            theme.text(self.screen, message, (self.size[0] / 2, self.size[1] / 2), int(u * 1.3),
+                       anchor="center")  # fmt: skip
+            self._flip()
+        except pygame.error:
+            if self.watch is None:
+                raise
+            self.watch.surface_failed()  # no screen to show it on: carry on without it
         if self.top is not None:
             self.top.dirty = True
 
@@ -403,6 +530,16 @@ class App:
     def frame(self, events: Iterable[Any], dt: float = 1.0 / FRAME_RATE) -> None:
         """Run one frame: events, update, draw."""
         t0 = self.now()
+        try:
+            self._frame(events, dt, t0)
+        finally:
+            if self.watch is not None and self.now() - t0 > self.watch.gap.limit_s / 2:
+                # The frame itself took long (opening the camera, the history screen) on the
+                # clock that stops while the Mac sleeps: that wait is not a gap.
+                self.watch.reset_clock(self.now(), self.wall())
+
+    def _frame(self, events: Iterable[Any], dt: float, t0: float) -> None:
+        self._watch_frame()
         for event in events:
             if event.type == pygame.QUIT:
                 self.running = False
@@ -420,9 +557,16 @@ class App:
             return
         top.flip_rects = None
         t1 = self.now()
-        top.draw(self.screen)
-        t2 = self.now()
-        self._flip(top.flip_rects)
+        try:
+            top.draw(self.screen)
+            t2 = self.now()
+            self._flip(top.flip_rects)
+        except pygame.error as exc:
+            if self.watch is None:
+                raise
+            # The window has no screen any more (TV off): the watch opens it again later.
+            self.watch.surface_failed(str(exc))
+            return
         t3 = self.now()
         self.frame_parts = {"keys and shots": t1 - t0, "drawing": t2 - t1, "showing": t3 - t2}
         top.after_flip(t3)
@@ -541,12 +685,16 @@ def main(
     try:
         sizes = pygame.display.get_desktop_sizes()
         try:
-            index = choose_display(args.display, settings.display_index, sizes)
+            index, screen_note = displays.choose_screen(
+                args.display,
+                settings.display_index,
+                (settings.display_width_px, settings.display_height_px),
+                sizes,
+            )
         except ValueError as exc:
             print(exc, file=sys.stderr)
             return 2
-        if args.display is not None and settings.display_index != args.display:
-            settings.display_index = args.display
+        if args.display is not None and displays.remember_screen(settings, args.display, sizes):
             config.save_settings(settings)
         screen, display_info = pacing.open_display(WINDOW_SIZE, not args.windowed, index)
         pacing.probe_display(screen, display_info)
@@ -560,7 +708,9 @@ def main(
             history_error = str(exc)
         mode = CAMERA_NONE if args.no_camera else CAMERA_FAKE if args.fake_camera else CAMERA_REAL
         options = AppOptions(
-            camera_mode=mode, fullscreen=not args.windowed, display_count=max(1, len(sizes))
+            camera_mode=mode, fullscreen=not args.windowed, display_count=max(1, len(sizes)),
+            display_sizes=tuple((int(w), int(h)) for w, h in sizes), screen_note=screen_note,
+            watch_displays=True, display_index=index,
         )
         app = App(screen, settings, store, options)
         app.history_error = history_error

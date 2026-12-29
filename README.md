@@ -43,6 +43,15 @@ uv run dryfire --no-camera     # mouse practice only
 macOS asks for camera permission for the terminal the first time; if refused, allow it under
 System Settings, Privacy & Security, Camera.
 
+### TV as the target screen, Intel Macs
+
+A TV works as the target screen, alone or next to the Mac's own screen: pick it in Settings,
+"Screen to use" (or `--display N`), set its size, and use the edge check if the TV crops its
+picture. If the TV is turned off or switched to another input during a session, the session
+pauses and resumes when the TV is back. Intel Macs are supported (pyobjc is pinned to 12.1 on
+x86_64). Step by step: [docs/intel-mac-tv-setup.md](docs/intel-mac-tv-setup.md); details in the
+user guide's "Using a TV as the target screen".
+
 ## Test
 
 ```
@@ -62,7 +71,9 @@ another folder.
 ## Documentation
 
 - [docs/user-guide.md](docs/user-guide.md): full user guide (camera placement, calibration,
-  modes, settings, self-test, troubleshooting, code layout).
+  modes, settings, using a TV, self-test, troubleshooting, code layout).
+- [docs/intel-mac-tv-setup.md](docs/intel-mac-tv-setup.md): setting up an Intel Mac with a TV
+  as the target screen.
 - [docs/first-cartridge-session.md](docs/first-cartridge-session.md): checklist for the first
   session with a real cartridge and tuning detection.
 

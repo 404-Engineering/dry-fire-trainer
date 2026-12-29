@@ -45,6 +45,7 @@ class CalibrateScreen(Screen):
     """Shows the calibration markers, calibrates from a few frames and shows the result."""
 
     wants_camera_events = True  # it throws them away: the markers are not shots
+    needs_fixed_size = True  # a calibration is for one screen size
 
     def __init__(self, app: App, on_done: Callable[[], None] | None = None) -> None:
         super().__init__(app)
@@ -73,7 +74,7 @@ class CalibrateScreen(Screen):
         self.state, self.message = "markers", ""
         self.started = self.app.now()
         p.set_controls(exposure="auto", focus="auto")  # unlock before a recalibration
-        p.show_on_fake_screen(render.markers_bgr(self.app.size))
+        p.show_on_fake_screen(render.markers_bgr(self.app.size, self.app.overscan_inset()))
 
     def on_leave(self) -> None:
         p = self.app.pipeline
@@ -122,7 +123,9 @@ class CalibrateScreen(Screen):
 
     def _calibrate(self, frames: list[np.ndarray]) -> None:
         size = self.app.size
-        result = calibrate_frames(frames, size, max_error_px=calibration_limit_px(size))
+        result = calibrate_frames(
+            frames, size, max_error_px=calibration_limit_px(size), inset=self.app.overscan_inset()
+        )
         self.result = result
         self.state = "result"
         self.message = result.message
@@ -141,7 +144,7 @@ class CalibrateScreen(Screen):
 
     def render(self, surface: pygame.Surface) -> None:
         if self.state == "markers":
-            draw_markers(surface)
+            draw_markers(surface, self.app.overscan_inset())
             return
         result = self.result
         passed = result is not None and result.ok

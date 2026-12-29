@@ -431,6 +431,10 @@ def test_frame_delegate_puts_a_converted_frame_in_the_slot():
     assert err == 0
     timing = CoreMedia.CMSampleTimingInfo()
     timing.duration = CoreMedia.CMTimeMake(1, 30)
+    # The frame is stamped here. The check below is against this moment, not against the
+    # call further down: building the sample buffer and the delegate class took over 50 ms
+    # on an Intel Mac, which failed a window taken from the later call.
+    stamped = time.monotonic()
     timing.presentationTimeStamp = CoreMedia.CMClockGetTime(CoreMedia.CMClockGetHostTimeClock())
     timing.decodeTimeStamp = CoreMedia.kCMTimeInvalid
     err, sample = CoreMedia.CMSampleBufferCreateReadyWithImageBuffer(None, pb, desc, timing, None)
@@ -439,14 +443,13 @@ def test_frame_delegate_puts_a_converted_frame_in_the_slot():
     delegate = camera._frame_delegate_class().alloc().init()
     slot = camera._FrameSlot()
     delegate.slot = slot
-    before = time.monotonic()
     delegate.captureOutput_didOutputSampleBuffer_fromConnection_(None, sample, None)
     after = time.monotonic()
     got = slot.get_newer(0, 0.1)
     assert got is not None and slot.error is None
     _seq, frame, t = got
     assert np.array_equal(frame, picture)
-    assert before - 0.05 <= t <= after  # the frame's own capture time, on the monotonic clock
+    assert stamped - 0.05 <= t <= after  # the frame's own capture time, on the monotonic clock
 
     delegate.slot = None  # after close(): late frames are ignored, not an error
     delegate.captureOutput_didOutputSampleBuffer_fromConnection_(None, sample, None)

@@ -246,6 +246,11 @@ def test_losing_the_camera_mid_session_keeps_the_session(screen, apps) -> None:
 
 def test_fake_camera_session_scores_through_detection_and_calibration(screen, apps) -> None:
     app = make_app(screen, apps, CAMERA_FAKE)
+    # Open the camera first and wait for real frames. The set-up's waits are 0.15 to 0.3 s
+    # of wall clock: on a slow CPU (an Intel Mac) the first frame came later than
+    # that, so exposure read "unsupported" and nothing was measured. Not a logic fault.
+    assert app.ensure_camera() is None
+    assert pump(app, 20.0, until=lambda: app.pipeline.frames >= 5)
     send(app, key(pygame.K_t), key(pygame.K_RETURN))  # Enter: the mode choice, Static
     training = app.top
     assert isinstance(training, TrainingScreen) and training.controller.mode == MODE_CAMERA
